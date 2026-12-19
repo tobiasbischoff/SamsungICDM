@@ -7,8 +7,9 @@
 #include <unistd.h>
 #include <errno.h>
 
+extern NSString *savePage(NSDictionary *,NSData *,int,int,int,int);
 typedef ScannerObjectInfo Device;
-typedef struct { bool active; ICAScannerSessionID id; int dpi, pixel; } State;
+typedef struct { bool active; ICAScannerSessionID id; int dpi, pixel, left, top, w, h; CFDictionaryRef file; } State;
 enum { width = 640, height = 800 };
 
 static ICAError attach(CFDictionaryRef params, Device *d) {
@@ -20,6 +21,8 @@ static ICAError attach(CFDictionaryRef params, Device *d) {
     return 0;
 }
 static ICAError detach(Device *d) {
+    State *s = (State *)d->privateData;
+    if (s && s->file) CFRelease(s->file);
     free(d->privateData);
     d->privateData = NULL;
     return 0;
@@ -33,11 +36,16 @@ static ICAError begin(const Device *d, ICD_ScannerOpenSessionPB *p) {
 }
 static bool valid(const Device *d, ICAScannerSessionID id) {
     State *s = (State *)d->privateData;
-    return s && s->active && s->id == id;
+    if (!s || !s->active) return false;
+    // macOS assigns the session ID after the open callback returns.
+    if (!s->id && id) s->id = id;
+    return s->id == id;
 }
 static ICAError end(const Device *d, ICD_ScannerCloseSessionPB *p) {
     if (!valid(d,p->sessionID)) return kICAInvalidSessionErr;
-    ((State *)d->privateData)->active = false;
+    State *s = (State *)d->privateData;
+    if (s->file) CFRelease(s->file);
+    *s = (State){0};
     return 0;
 }
 static ICAError child(const Device *d, UInt32 i, Device *out) {
@@ -52,7 +60,7 @@ static ICAError status(const Device *d, ICD_ScannerStatusPB *p) {
     return 0;
 }
 static NSDictionary *choice(NSArray *values, NSNumber *selected) {
-    return @{@"type":@"TWON_ENUMERATION", @"values":values,
+    return @{@"type":@"TWON_ENUMERATION", @"value":values,
              @"current":@([values indexOfObject:selected]), @"default":@0};
 }
 static NSDictionary *fixed(NSNumber *value) {
@@ -66,15 +74,21 @@ static ICAError properties(Device *d, CFMutableDictionaryRef dict) {
     return 0;
 }
 static ICAError getParams(const Device *d, ICD_ScannerGetParametersPB *p) {
-    if (!valid(d,p->sessionID)) return kICAInvalidSessionErr;
-    if (!p->theDict) return kICADeviceInvalidParamErr;
+    State initial = {.dpi=100,.pixel=1};
     State *s = (State *)d->privateData;
+    if (!s || (p->sessionID && !valid(d,p->sessionID))) return kICAInvalidSessionErr;
+    if (!p->sessionID) s = &initial;
+    if (!p->theDict) return kICADeviceInvalidParamErr;
     NSMutableDictionary *out = (__bridge NSMutableDictionary *)p->theDict;
     NSDictionary *dpi = choice(@[@100,@200,@300],@(s->dpi));
-    out[@"device"] = @{@"ICAP_XRESOLUTION":dpi, @"ICAP_YRESOLUTION":dpi,
+    out[@"device"] = @{@"functionalUnits":@{@"availableFunctionalUnitTypes":@[@0],
+                                               @"selectedFunctionalUnitType":@0},
+        @"CAP_FEEDERENABLED":fixed(@0), @"ICAP_LIGHTPATH":fixed(@0),
+        @"ICAP_XRESOLUTION":dpi, @"ICAP_YRESOLUTION":dpi,
         @"ICAP_XNATIVERESOLUTION":fixed(@300), @"ICAP_YNATIVERESOLUTION":fixed(@300),
-        @"ICAP_PIXELTYPE":choice(@[@1,@2],@(s->pixel)), @"ICAP_BITDEPTH":fixed(@8),
-        @"ICAP_UNITS":fixed(@0), @"ICAP_PHYSICALWIDTH":fixed(@6.4),
+        @"ICAP_PIXELTYPE":choice(@[@1,@2],@(s->pixel)), @"ICAP_BITDEPTH":choice(@[@8],@8),
+        @"ICAP_XSCALING":fixed(@1), @"ICAP_YSCALING":fixed(@1),
+        @"ICAP_UNITS":choice(@[@0],@0), @"ICAP_PHYSICALWIDTH":fixed(@6.4),
         @"ICAP_PHYSICALHEIGHT":fixed(@8), @"ICAP_PLANARCHUNKY":fixed(@0)};
     return 0;
 }
@@ -85,7 +99,7 @@ static NSNumber *selection(id input, NSArray *allowed) {
         if (index) {
             NSUInteger i = [allowed indexOfObjectPassingTest:
                 ^BOOL(id v, NSUInteger n, BOOL *stop) { return [@(n) isEqual:index]; }];
-            if (i == NSNotFound || (input[@"values"] && ![allowed isEqual:input[@"values"]]))
+            if (i == NSNotFound || (input[@"value"] && ![allowed isEqual:input[@"value"]]))
                 return nil;
             return allowed[i];
         }
@@ -96,15 +110,41 @@ static NSNumber *selection(id input, NSArray *allowed) {
 static ICAError setParams(const Device *d, ICD_ScannerSetParametersPB *p) {
     if (!valid(d,p->sessionID)) return kICAInvalidSessionErr;
     NSDictionary *in = (__bridge NSDictionary *)p->theDict;
-    NSDictionary *dev = in[@"device"] ?: in;
+    id area = in[@"userScanArea"];
+    if ([area isKindOfClass:NSArray.class]) {
+        if ([area count]<2) return kICADeviceInvalidParamErr;
+        area = area[1];
+    }
+    NSDictionary *dev = area ?: in[@"device"] ?: in;
     if (![dev isKindOfClass:NSDictionary.class]) return kICADeviceInvalidParamErr;
     State *s = (State *)d->privateData;
+    if (dev[@"selectedFunctionalUnitType"] && ![dev[@"selectedFunctionalUnitType"] isEqual:@0])
+        return kICADeviceInvalidParamErr;
     NSArray *rates = @[@100,@200,@300];
     id x = dev[@"ICAP_XRESOLUTION"], y = dev[@"ICAP_YRESOLUTION"];
     NSNumber *dpi = selection(x ?: y ?: @(s->dpi),rates);
     NSNumber *pixel = selection(dev[@"ICAP_PIXELTYPE"] ?: @(s->pixel),@[@1,@2]);
     if (!dpi || !pixel || (y && ![dpi isEqual:selection(y,rates)]) ||
         !selection(dev[@"ICAP_BITDEPTH"] ?: @8,@[@8])) return kICADeviceInvalidParamErr;
+    int fullWidth=width*dpi.intValue/100, fullHeight=height*dpi.intValue/100;
+    int bounds[] = {0,0,fullWidth,fullHeight};
+    NSArray *keys = @[@"offsetX",@"offsetY",@"width",@"height"];
+    for (int i=0;i<4;i++) {
+        id n = dev[keys[i]];
+        if (!n) continue;
+        if (![n isKindOfClass:NSNumber.class]) return kICADeviceInvalidParamErr;
+        double pixels = [n doubleValue]*dpi.intValue;
+        if (!isfinite(pixels) || pixels<0 || pixels>fullHeight+1) return kICADeviceInvalidParamErr;
+        bounds[i] = (int)round(pixels);
+    }
+    if (!bounds[2] || !bounds[3] || bounds[0]+bounds[2]>fullWidth ||
+        bounds[1]+bounds[3]>fullHeight) return kICADeviceInvalidParamErr;
+    id fileMode = dev[@"progressNotificationNoData"];
+    if (fileMode && ![fileMode isKindOfClass:NSNumber.class]) return kICADeviceInvalidParamErr;
+    if (s->file) CFRelease(s->file);
+    s->file = [fileMode boolValue] && dev[@"document folder"] ?
+        CFBridgingRetain([dev copy]) : NULL;
+    s->left=bounds[0]; s->top=bounds[1]; s->w=bounds[2]; s->h=bounds[3];
     s->dpi = dpi.intValue;
     s->pixel = pixel.intValue;
     return 0;
@@ -121,8 +161,11 @@ static Sender deliver = sendEvent;
 static ICAError start(const Device *d, ICD_ScannerStartPB *p) {
     if (!valid(d,p->sessionID)) return kICAInvalidSessionErr;
     State s = *(State *)d->privateData;
-    int w = width*s.dpi/100, h = height*s.dpi/100;
+    int fullWidth = width*s.dpi/100, fullHeight = height*s.dpi/100;
+    int w = s.w ?: fullWidth, h = s.h ?: fullHeight;
     int channels = s.pixel == 2 ? 3 : 1, stride = w*channels;
+    NSDictionary *options = (__bridge NSDictionary *)s.file;
+    NSMutableData *page = options ? [NSMutableData dataWithCapacity:stride*h] : nil;
     enum { rows = 32 };
     NSMutableData *data = [NSMutableData dataWithLength:stride*rows];
     if (!data) return kICADeviceMemoryAllocationErr;
@@ -131,28 +174,41 @@ static ICAError start(const Device *d, ICD_ScannerStartPB *p) {
             first==h ? kICANotificationTypeScannerPageDone : kICANotificationTypeScannerScanDone;
         NSMutableDictionary *event = [NSMutableDictionary dictionary];
         event[(__bridge NSString *)kICANotificationTypeKey] = (__bridge NSString *)type;
-        event[(__bridge NSString *)kICANotificationDeviceICAObjectKey] = @(d->icaObject);
+        event[(__bridge NSString *)kICANotificationICAObjectKey] = @(d->icaObject);
         ICASendNotificationPB pb = {.notificationDictionary=(__bridge CFMutableDictionaryRef)event};
         if (first<h) {
             int count = MIN(rows,h-first);
             UInt8 *dst = data.mutableBytes;
-            for (int y=first; y<first+count; y++) {
-                for (int x=0; x<w; x++) {
-                    int v = y<h/2 ? x*255/(w-1) : ((x*100/s.dpi/40+y*100/s.dpi/40)%2)*255;
+            for (int y=s.top+first; y<s.top+first+count; y++) {
+                for (int x=s.left; x<s.left+w; x++) {
+                    int v = y<fullHeight/2 ? x*255/(fullWidth-1) : ((x*100/s.dpi/40+y*100/s.dpi/40)%2)*255;
                     *dst++ = v;
                     if (channels==3) {
-                        *dst++ = y*255/(h-1);
+                        *dst++ = y*255/(fullHeight-1);
                         *dst++ = 255-v;
                     }
                 }
             }
+            [page appendBytes:data.bytes length:stride*count];
             ICAError err = ICDAddBandInfoToNotificationDictionary(pb.notificationDictionary,
                 w,h,8*channels,8,channels,0,s.pixel,stride,first,count,stride*count,data.mutableBytes);
             if (err) return err;
         }
+        if (first==h && options) {
+            NSString *file = savePage(options,page,w,h,channels,s.dpi);
+            if (!file) return kICADeviceInternalErr;
+            event[(__bridge NSString *)kICANotificationScannerDocumentNameKey] = file;
+        }
         ICAError err = deliver(&pb);
         if (err) return err;
-        if (pb.replyCode) return userCanceledErr;
+        if (pb.replyCode == (UInt32)userCanceledErr) {
+            event[(__bridge NSString *)kICANotificationTypeKey] =
+                (__bridge NSString *)kICANotificationTypeTransactionCanceled;
+            [event removeObjectForKey:@"ICANotificationBandKey"];
+            pb.replyCode = 0;
+            deliver(&pb);
+            return userCanceledErr;
+        }
     }
     return 0;
 }
@@ -167,6 +223,10 @@ static ICAError inspect(ICASendNotificationPB *pb) {
     id type = dict[(__bridge NSString *)kICANotificationTypeKey];
     NSDictionary *band = dict[@"ICANotificationBandKey"];
     int w = width*check.scale, h = height*check.scale;
+    if ([type isEqual:(__bridge NSString *)kICANotificationTypeTransactionCanceled]) {
+        assert(check.cancel && !band);
+        return 0;
+    }
     if (!band) {
         assert(check.row==h && check.done<2);
         CFStringRef expected = check.done ? kICANotificationTypeScannerScanDone :
@@ -190,7 +250,7 @@ static ICAError inspect(ICASendNotificationPB *pb) {
     }
     if (check.file) assert(fwrite(pixels,1,bytes.length,check.file)==bytes.length);
     check.row += count;
-    if (check.cancel) pb->replyCode = 1;
+    if (check.cancel) pb->replyCode = (UInt32)userCanceledErr;
     return check.fail ? kICACommunicationErr : 0;
 }
 static int test(const char *path) {
@@ -203,6 +263,10 @@ static int test(const char *path) {
     assert(!cb->f_ICD_ScannerOpenTCPIPDevice(params,&d));
     CFRelease(params);
     assert(init(&d,&i)==kICAInvalidSessionErr);
+    NSMutableDictionary *initial = [NSMutableDictionary dictionary];
+    ICD_ScannerGetParametersPB discovery = {.theDict=(__bridge CFMutableDictionaryRef)initial};
+    assert(!getParams(&d,&discovery));
+    assert(initial[@"device"][@"functionalUnits"]);
     assert(!cb->f_ICD_ScannerOpenSession(&d,&o));
     assert(!init(&d,&i));
     assert(begin(&d,&o)==kICADeviceAlreadyOpenErr);
@@ -214,6 +278,19 @@ static int test(const char *path) {
     ICD_ScannerSetParametersPB set = {.sessionID=7,.theDict=get.theDict};
     assert(!cb->f_ICD_ScannerGetParameters(&d,&get));
     assert(!cb->f_ICD_ScannerSetParameters(&d,&set));
+    dict[@"userScanArea"] = @[@0,@{@"ICAP_XRESOLUTION":fixed(@100)}];
+    assert(!setParams(&d,&set));
+    dict[@"userScanArea"] = @{@"offsetX":@1,@"width":@2,@"height":@3};
+    assert(!setParams(&d,&set));
+    assert(((State *)d.privateData)->w==200);
+    dict[@"userScanArea"] = @{@"width":@7};
+    assert(setParams(&d,&set)==kICADeviceInvalidParamErr);
+    assert(((State *)d.privateData)->w==200);
+    dict[@"userScanArea"] = @{};
+    assert(!setParams(&d,&set));
+    dict[@"userScanArea"] = @[];
+    assert(setParams(&d,&set)==kICADeviceInvalidParamErr);
+    [dict removeObjectForKey:@"userScanArea"];
     dict[@"device"] = @{@"ICAP_XRESOLUTION":@300,@"ICAP_PIXELTYPE":@9};
     assert(setParams(&d,&set)==kICADeviceInvalidParamErr);
     dict[@"device"] = @{@"ICAP_XRESOLUTION":@100,@"ICAP_YRESOLUTION":@200};
@@ -250,9 +327,27 @@ static int test(const char *path) {
     assert(!getParams(&d,&get));
     assert([dict[@"device"][@"ICAP_PIXELTYPE"][@"current"] intValue]==0);
     assert(!end(&d,&c));
+    o.sessionID=0;
+    assert(!begin(&d,&o));
+    assert(!getParams(&d,&get));
+    assert(!valid(&d,8));
+    assert(!end(&d,&c));
     assert(!cb->f_ICD_ScannerCloseDevice(&d));
     assert(!cb->f_ICD_ScannerCleanup(&d));
-    puts("Session and raster tests passed");
+    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    assert([fm createDirectoryAtPath:dir withIntermediateDirectories:NO attributes:nil error:nil]);
+    NSData *sample = [NSMutableData dataWithLength:300];
+    for (NSString *format in @[@"public.tiff",@"public.png",@"public.jpeg",@"com.adobe.pdf"]) {
+        NSDictionary *settings = @{@"document folder":dir,@"document name":@"page",@"document format":format};
+        NSString *first = savePage(settings,sample,10,10,3,100);
+        NSString *next = savePage(settings,sample,10,10,3,100);
+        assert(first && next && ![first isEqual:next]);
+        assert([NSData dataWithContentsOfFile:first].length);
+    }
+    assert(!savePage(@{@"document folder":dir,@"document name":@"../page"},sample,10,10,3,100));
+    assert([fm removeItemAtPath:dir error:nil]);
+    puts("Session, raster and file tests passed");
     return 0;
 }
 int main(int argc, const char **argv) {
