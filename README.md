@@ -12,14 +12,41 @@ Ziel ist die Nutzung in PDFScanner über Image Capture ohne eigenen Hintergrundd
   MDL=M2070 Series. Exitcode von build/discover ist 0 bei Treffer, 1 ohne Treffer,
   2 bei Dienstfehler. Der Bonjour-Port ist nicht zwingend der Scan-Port.
 
-## Grenzen
+## Teststand vom 19.12.2026
 
-Das Bundle matcht absichtlich nur SamsungICDM Test / Virtual M2070.
-Noch nicht installieren. Die Parameter- und Bildübergabe an ICA fehlt.
-Start meldet explizit unsupported. Das Testbild wird ausschließlich lokal geschrieben.
-Die Tests prüfen weder ICD_ScannerMain im Systembetrieb noch den realen Scanner.
+Auf macOS 27.3 besteht `make test` mit arm64 und Ad-hoc-Signatur.
+Das virtuelle Flachbett liefert eine ganze Seite über
+`ICDAddBandInfoToNotificationDictionary`. Der Test ersetzt den Versand an ICA
+und schreibt die PGM-Datei aus den erzeugten Bildstreifen. Geprüft sind
+Graustufen bei 100 dpi, RGB bei 200 und 300 dpi, Streifenfolge, Seiten- und
+Scanende, ungültige Einstellungen, Sitzungswechsel, simulierte Abbruchantwort
+und Übertragungsfehler. Der Aufbau der Parameterdicts und die Interpretation
+der Antwortcodes sind noch mit einem echten ICA-Client zu verifizieren.
+Ausschnitte, Dateitransfer und ADF fehlen.
 
-Als Nächstes die ICA-Parameter und Bildübergabe implementieren, anschließend mit
-temporärem Bonjour-Testgerät Registrierung, Modulpfad, Sitzungsende und Prozessende
-in Digitale Bilder und PDFScanner prüfen. Erst danach die physische Scan-Engine
-und echtes Matching aktivieren. Keine feste IP und kein LaunchAgent.
+In der Sandbox lieferten die reale Suche und die virtuelle Anmeldung den
+Dienstfehler -65563. Außerhalb gelang die lokale Bonjour-Anmeldung zweimal.
+Weder ohne Installation noch bei temporärer Ablage im Benutzerordner wurde
+innerhalb von jeweils 20 Sekunden ein passender ICDevice.modulePath beobachtet.
+Der Systemordner erforderte ein Administratorpasswort. Ein negativer Test
+belegt weder fehlende Bonjour-Unterstützung noch die Abwesenheit des Scanners.
+
+## Manuelle Systemdiagnose
+
+`make build/virtual && build/virtual` veröffentlicht nur auf diesem Mac
+SamsungICDM Test / Virtual M2070 für 20 Sekunden und beobachtet ImageCaptureCore.
+Exit 0 bedeutet passender Modulpfad, 1 kein beobachteter Treffer, 2 Dienstfehler.
+Der Port ist ein Platzhalter ohne Listener. Die Sichtbarkeit einer rein lokalen
+Anzeige für den Systembrowser ist noch offen.
+
+Für den noch ausstehenden Test im Systemordner als angemeldeter Benutzer
+`sh system-probe.sh` ausführen. Das Skript benötigt sudo, prüft das Bundle,
+legt es vorübergehend in /Library/Image Capture/Devices ab und verschiebt es
+beim Verlassen zurück unter build/. Bei hartem Prozessabbruch den Ordner auf
+SamsungICDM.app prüfen. Samsung Scanner.app bleibt unangetastet.
+Das Skript selbst wurde bisher nur syntaktisch geprüft.
+
+Bei erfolgreicher Zuordnung anschließend Bildabruf in Digitale Bilder und
+PDFScanner, Schließen des letzten Clients, Prozessende und Wiederöffnung
+prüfen. Erst danach reales Matching und Netzwerkprotokoll integrieren.
+Keine feste IP, kein LaunchAgent. Ein produktives PKG steht noch aus.
