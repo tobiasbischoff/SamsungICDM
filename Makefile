@@ -12,6 +12,7 @@ $(BIN): module.c Info.plist DeviceMatchingInfo.plist Makefile
 	xattr -cr $(APP)
 	codesign --force -s - $(APP)
 test: all
+	xattr -dr com.apple.FinderInfo $(APP) 2>/dev/null || true
 	codesign --verify --strict $(APP)
 	$(BIN) --test build/page.pgm
 	file $(BIN) build/page.pgm
