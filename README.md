@@ -98,3 +98,20 @@ dem virtuellen Anwendungstest das reale Protokoll und Matching integrieren,
 Offline-Gerät, Zeitüberschreitungen, ADF, Abbruch und Wiederverbindung am
 M2070FW überprüfen. Kein produktives Paket freigeben, bevor diese Tests
 und der reale Scan in PDFScanner bestanden sind.
+
+## Vorprüfung von xerox_mfp
+
+Im [Quellarchiv von sane-backends 1.4.0](https://deb.debian.org/debian/pool/main/s/sane-backends/sane-backends_1.4.0.orig.tar.bz2)
+führt `doc/descriptions/xerox_mfp.desc` den M2070 nur mit USB auf.
+Das Handbuch beschreibt auch TCP-Verbindungen für das Backend allgemein.
+Daraus lässt sich keine Ethernet-Kompatibilität des M2070FW ableiten.
+Der Bonjour-Port allein belegt das Scanprotokoll ebenfalls nicht.
+
+Die Dateiköpfe von `backend/xerox_mfp.c`, `backend/xerox_mfp-tcp.c` und
+`backend/xerox_mfp.h` nennen GPL mit SANE-Ausnahme. `COPYING` enthält GPLv2.
+`LICENSE` beschreibt die Ausnahme für das Linken gegen eine Backend-Bibliothek.
+Für kopierten oder angepassten Quellcode gehen wir daher nicht von einer
+pauschalen Freistellung aus. Bei Übernahme wären vor Verteilung insbesondere
+Lizenz- und Urheberhinweise, Kennzeichnung der Änderungen, Lizenzverträglichkeit
+und Bereitstellung des zugehörigen Quellcodes nach GPLv2 §§ 1–3 zu klären.
+Bisher enthält das Projekt keinen übernommenen SANE-Code und keine SANE-Laufzeit.
