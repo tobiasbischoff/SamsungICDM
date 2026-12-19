@@ -27,3 +27,7 @@ build/discover: discover.m
 build/virtual: virtual.m
 	mkdir -p build
 	clang -arch arm64 -fobjc-arc -Wall -Werror $< -framework Foundation -framework ImageCaptureCore -o $@
+
+.PHONY: test-pkg
+test-pkg: test
+	sh package.sh
