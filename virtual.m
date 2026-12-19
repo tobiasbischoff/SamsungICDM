@@ -8,7 +8,8 @@
 @property BOOL scan;
 @property BOOL requested;
 @property BOOL overview, file, invalid, closed, receivedFile;
-@property NSUInteger rows;
+@property NSUInteger rows, files;
+@property BOOL feeder, selecting, crop, cancel, gray;
 @property BOOL completed;
 @property(strong) ICScannerDevice *scanner;
 @end
@@ -33,7 +34,9 @@
 - (void)device:(ICDevice *)d didOpenSessionWithError:(NSError *)error {
     NSLog(@"open %@ units %@",error,self.scanner.availableFunctionalUnitTypes);
 }
-- (void)scannerDeviceDidBecomeAvailable:(ICScannerDevice *)s { NSLog(@"available %@",s.availableFunctionalUnitTypes); [s requestSelectFunctionalUnit:ICScannerFunctionalUnitTypeFlatbed]; }
+- (void)scannerDeviceDidBecomeAvailable:(ICScannerDevice *)s {
+    if (s.hasOpenSession) [self deviceDidBecomeReady:s];
+}
 - (void)scannerDevice:(ICScannerDevice *)s didSelectFunctionalUnit:(ICScannerFunctionalUnit *)unit error:(NSError *)error {
     NSLog(@"selected error %@",error);
     if (!error) [self deviceDidBecomeReady:s];
@@ -41,11 +44,22 @@
 - (void)deviceDidBecomeReady:(ICDevice *)device {
     ICScannerDevice *s = self.scanner;
     if (self.requested || !s.selectedFunctionalUnit) return;
+    if (self.feeder && s.selectedFunctionalUnit.type!=ICScannerFunctionalUnitTypeDocumentFeeder) {
+        if (!self.selecting) {
+            self.selecting = YES;
+            [s requestSelectFunctionalUnit:ICScannerFunctionalUnitTypeDocumentFeeder];
+        }
+        return;
+    }
     self.requested = YES;
     NSLog(@"ready %@",s.selectedFunctionalUnit.supportedResolutions);
     s.selectedFunctionalUnit.measurementUnit = ICScannerMeasurementUnitInches;
-    s.selectedFunctionalUnit.resolution = 100;
-    s.selectedFunctionalUnit.scanArea = CGRectMake(0,0,6.4,8);
+    s.selectedFunctionalUnit.resolution = self.crop ? 300 : (self.gray ? 200 : 100);
+    s.selectedFunctionalUnit.pixelDataType = self.gray ? ICScannerPixelDataTypeGray : ICScannerPixelDataTypeRGB;
+    if (self.feeder)
+        ((ICScannerFunctionalUnitDocumentFeeder *)s.selectedFunctionalUnit).documentType = ICScannerDocumentTypeA4;
+    else
+        s.selectedFunctionalUnit.scanArea = self.crop ? CGRectMake(1,1,2,3) : CGRectMake(0,0,6.4,8);
     s.transferMode = self.file ? ICScannerTransferModeFileBased : ICScannerTransferModeMemoryBased;
     if (self.file) {
         s.downloadsDirectory = [NSURL fileURLWithPath:@"build" isDirectory:YES];
@@ -56,13 +70,18 @@
     dispatch_async(dispatch_get_main_queue(), ^{ if (self.overview) [s requestOverviewScan]; else [s requestScan]; });
 }
 - (void)scannerDevice:(ICScannerDevice *)s didScanToBandData:(ICScannerBandData *)band {
-    if (band.fullImageWidth!=640 || band.fullImageHeight!=800 || band.dataStartRow!=self.rows ||
+    NSUInteger width = self.crop ? 600 : (self.gray ? 1280 : 640);
+    NSUInteger height = self.crop ? 900 : (self.gray ? 1600 : 800);
+    if (band.fullImageWidth!=width || band.fullImageHeight!=height ||
+        band.bitsPerPixel!=(self.gray ? 8 : 24) || band.dataStartRow!=self.rows ||
         band.dataNumRows==0 || band.dataBuffer.length!=band.bytesPerRow*band.dataNumRows)
         self.invalid = YES;
     self.rows += band.dataNumRows;
+    if (self.cancel && self.rows==band.dataNumRows) [s cancelScan];
 }
 - (void)scannerDevice:(ICScannerDevice *)s didScanToURL:(NSURL *)url {
     self.receivedFile = url.isFileURL && [NSData dataWithContentsOfURL:url].length>0;
+    if (self.receivedFile) self.files++;
     NSLog(@"received file %@",url.lastPathComponent);
 }
 - (void)scannerDevice:(ICScannerDevice *)s didCompleteOverviewScanWithError:(NSError *)error {
@@ -70,7 +89,12 @@
 }
 - (void)scannerDevice:(ICScannerDevice *)s didCompleteScanWithError:(NSError *)error {
     NSLog(@"scan %@ rows %lu",error,self.rows);
-    self.completed = !error && (self.file ? self.receivedFile : (!self.invalid && self.rows==800));
+    NSUInteger height = self.crop ? 900 : (self.gray ? 1600 : 800);
+    self.completed = !error && (self.file ? (self.files==(self.feeder ? 2 : 1) && !self.rows)
+                                          : (!self.invalid && self.rows==height));
+    // A partial success callback can precede the cancellation callback.
+    if (self.cancel && !error) return;
+    if (self.cancel) self.completed = error.code==ICReturnScanOperationCanceled && self.rows>0 && self.rows<800;
     [s requestCloseSession];
 }
 - (void)device:(ICDevice *)d didCloseSessionWithError:(NSError *)error {
@@ -108,9 +132,17 @@ int main(int argc, char **argv) {
         Probe *probe = [Probe new];
         ICDeviceBrowser *browser = [ICDeviceBrowser new];
         probe.overview = argc==2 && !strcmp(argv[1],"--overview");
-        probe.file = argc==2 && !strcmp(argv[1],"--file");
-        probe.scan = probe.file || probe.overview || (argc==2 && !strcmp(argv[1],"--scan"));
+        probe.feeder = argc==2 && !strcmp(argv[1],"--adf");
+        probe.gray = argc==2 && !strcmp(argv[1],"--gray");
+        probe.cancel = argc==2 && !strcmp(argv[1],"--cancel");
+        probe.crop = argc==2 && !strcmp(argv[1],"--crop");
+        probe.file = probe.feeder || (argc==2 && !strcmp(argv[1],"--file"));
+        probe.scan = probe.gray || probe.cancel || probe.crop || probe.file || probe.overview || (argc==2 && !strcmp(argv[1],"--scan"));
         BOOL gui = argc==2 && !strcmp(argv[1],"--gui");
+        if (argc>1 && !gui && !probe.scan) {
+            DNSServiceRefDeallocate(service);
+            return 2;
+        }
         browser.delegate = probe;
         browser.browsedDeviceTypeMask = (ICDeviceTypeMask)((NSUInteger)ICDeviceTypeMaskScanner |
                                                            (NSUInteger)ICDeviceLocationTypeMaskRemote);

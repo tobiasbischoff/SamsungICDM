@@ -5,5 +5,5 @@
 <key>Virtual M2070</key><dict>
 <key>functionalUnitDescriptions</key><array><dict>
 <key>type</key><integer>0</integer>
-</dict></array>
+</dict><dict><key>type</key><integer>3</integer></dict></array>
 </dict></dict></dict></plist>

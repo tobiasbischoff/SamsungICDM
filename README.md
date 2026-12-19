@@ -1,6 +1,8 @@
 # SamsungICDM
 
-Experimentelles ARM64-Gerätemodul für den Samsung M2070FW über Ethernet.
+Experimentelles arm64-Gerätemodul für den Samsung M2070FW über Ethernet.
+**Nur virtuelles Testgerät.** Der Treiber erzeugt Testmuster. Er liest noch
+keine Daten vom physischen Scanner.
 Ziel ist die Nutzung in PDFScanner über Image Capture ohne eigenen Hintergrunddienst.
 
 ## Lokale Tests
@@ -33,26 +35,66 @@ XPC-Verbindung „Terminated“. Die Prozesse verschwanden und ein erneutes
 nicht die beiden Zielanwendungen. Beim Öffnen übergibt macOS zunächst
 Sitzungs-ID 0. Das Modul bindet die nachgereichte ID beim ersten Aufruf.
 
-## Manuelle Systemdiagnose
+### Virtuelles Gerät im echten macOS
 
-`make build/virtual && build/virtual` veröffentlicht nur auf diesem Mac
-SamsungICDM Test / Virtual M2070 für 20 Sekunden und beobachtet ImageCaptureCore.
-Exit 0 bedeutet passender Modulpfad, 1 kein beobachteter Treffer, 2 Dienstfehler.
-Der Port ist ein Platzhalter ohne Listener. Die Sichtbarkeit einer rein lokalen
-Anzeige für den Systembrowser ist noch offen.
+Der Systemtest lief mit dem separat kompilierten ImageCaptureCore-Client
+`build/virtual` und dem temporär im Systemordner abgelegten Testbundle.
+`sh check-virtual.sh` installierte nichts und bestand mit folgenden Aufrufen.
 
-Mit `--scan` bzw. `--overview` prüft der Client die Bildstreifen einer ganzen
-Seite und das Schließen der Sitzung. `--file` fordert ein TIFF unter build/
-an. `--gui` hält die lokale Anzeige für 180 Sekunden ohne Sitzungsöffnung.
+| Option | Ergebnis am Testgerät |
+| --- | --- |
+| `--scan` | RGB, 100 dpi, 640 × 800 Pixel, genau eine Seite |
+| `--overview` | RGB-Vorschau, 640 × 800 Pixel |
+| `--gray` | Graustufen, 200 dpi, 1280 × 1600 Pixel |
+| `--file` | ein TIFF im Buildordner ohne doppelte Bildstreifen |
+| `--adf` | zwei verschiedene virtuelle A4-Seiten als getrennte TIFFs |
+| `--cancel` | Abbruch nach 128 von 800 Zeilen, Fehler −9924 |
+| `--crop` | RGB-Ausschnitt, 300 dpi, 600 × 900 Pixel |
+| `--scan` | erneute vollständige Seite nach dem Abbruch und Ausschnitt |
 
-Für einen Test im Systemordner als angemeldeter Benutzer
-`sh system-probe.sh` ausführen. Das Skript benötigt sudo, prüft das Bundle,
-legt es vorübergehend in /Library/Image Capture/Devices ab und verschiebt es
-beim Verlassen zurück unter build/. Bei hartem Prozessabbruch den Ordner auf
-SamsungICDM.app prüfen. Samsung Scanner.app bleibt unangetastet.
-Das Skript selbst wurde bisher nur syntaktisch geprüft.
+Nach jedem der acht Client-Aufrufe fand die erste Prozessprüfung kein
+laufendes SamsungICDM mehr. Beim Abbruch lieferte ImageCaptureCore erst
+einen Abschluss ohne Fehler für das Teilbild, dann die Abbruchmeldung.
+Der Testclient wartet auf Letztere. Wie die Zielprogramme reagieren, ist offen.
+Nur lokal getestet sind der leere Einzug nach zwei Seiten und simulierte
+Transportfehler. Der virtuelle Einzug startet mit jeder Sitzung neu.
+Bei einer ICA-Raw-Anforderung liefert das Modul Bildstreifen direkt.
+Dateiübertragungen melden nur den Fortschritt und anschließend den Dateipfad.
+Der lokale Test lief auch mit AddressSanitizer und UndefinedBehaviorSanitizer.
 
-Bei erfolgreicher Zuordnung anschließend Bildabruf in Digitale Bilder und
-PDFScanner, Schließen des letzten Clients, Prozessende und Wiederöffnung
-prüfen. Erst danach reales Matching und Netzwerkprotokoll integrieren.
-Keine feste IP, kein LaunchAgent. Ein produktives PKG steht noch aus.
+## Systemdiagnose wiederholen
+
+Als angemeldeter Benutzer `sh system-probe.sh` ausführen. Das Skript benötigt
+sudo, prüft das Bundle, legt es vorübergehend in /Library/Image Capture/Devices
+ab, ruft die Testfolge auf und verschiebt die Kopie zurück unter build/.
+Bei hartem Prozessabbruch den Ordner auf SamsungICDM.app prüfen.
+Das Staging-Skript wurde syntaktisch geprüft. Der obige Systemtest nutzte
+eine separat befristete Kopie und das gleiche `check-virtual.sh`.
+Samsung Scanner.app bleibt unangetastet.
+
+Für den manuellen Test `sh system-probe.sh --gui` verwenden. Die Anzeige
+„Virtual M2070“ bleibt 180 Sekunden lokal sichtbar. Nur dieses Gerät in
+„Digitale Bilder“ und PDFScanner auswählen, Vorschau und Bildabruf prüfen,
+Programme schließen und erneut öffnen. Ohne Installation kann man mit
+`make build/virtual && build/virtual` die lokale Anzeige für 20 Sekunden
+starten und die Modulzuordnung prüfen. Ein Dienstfehler ergibt Exitcode 2,
+eine fehlende Zuordnung oder ein fehlgeschlagener Scan Exitcode 1.
+
+## Testpaket
+
+`make test-pkg` baut das unsignierte Paket build/SamsungICDM-Test.pkg für das
+virtuelle Modul. Der Build entpackt das Paket, prüft den Inhalt und die
+Ad-hoc-Signatur des Bundles und installiert nichts. Das Paket ist für
+lokale Entwicklung gedacht. Für eine Installation über Installer prüft
+`sh uninstall-test.sh` den Beleg. Mit `--remove` entfernt es das zugeordnete
+Testbundle und den Beleg. Paketbau und Prüfung ohne vorhandenen Beleg sind
+getestet, Installation und Deinstallation stehen aus.
+
+## Offene Abnahme
+
+Computer Use erlaubte keinen Zugriff auf „Digitale Bilder“ oder PDFScanner.
+Der Testclient kann deren Abnahme nicht ersetzen. Gemäß AGENTS.md erst nach
+dem virtuellen Anwendungstest das reale Protokoll und Matching integrieren,
+Offline-Gerät, Zeitüberschreitungen, ADF, Abbruch und Wiederverbindung am
+M2070FW überprüfen. Kein produktives Paket freigeben, bevor diese Tests
+und der reale Scan in PDFScanner bestanden sind.

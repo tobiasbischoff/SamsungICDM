@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <ICADevices/ICADevices.h>
 #import <ImageIO/ImageIO.h>
 #import <CoreGraphics/CoreGraphics.h>
 
@@ -14,6 +15,8 @@ NSString *savePage(NSDictionary *options, NSData *pixels, int width, int height,
         ![format isKindOfClass:NSString.class]) return nil;
     NSString *extension = @{@"public.tiff":@"tiff", @"public.jpeg":@"jpg",
                             @"public.png":@"png", @"com.adobe.pdf":@"pdf"}[format];
+    BOOL raw = [format isEqual:(__bridge NSString *)kICUTTypeRaw];
+    if (raw) extension=@"raw";
     if (!extension || width<=0 || height<=0 || dpi<=0 || (channels!=1 && channels!=3) ||
         pixels.length!=(size_t)width*height*channels) return nil;
     CGColorSpaceRef space = channels==1 ? CGColorSpaceCreateDeviceGray() : CGColorSpaceCreateDeviceRGB();
@@ -25,7 +28,21 @@ NSString *savePage(NSDictionary *options, NSData *pixels, int width, int height,
     if (!image) return nil;
     NSMutableData *encoded = [NSMutableData data];
     BOOL ok = NO;
-    if ([extension isEqual:@"pdf"]) {
+    if (raw) {
+        ICARawFileHeader header = {
+            .version=1, .imageDataOffset=sizeof(header),
+            .imageWidth=width, .imageHeight=height, .bytesPerRow=width*channels,
+            .bitsPerComponent=8, .bitsPerPixel=8*channels, .numberOfComponents=channels,
+            .cgColorSpaceModel=CGColorSpaceGetModel(CGImageGetColorSpace(image)),
+            .bitmapInfo=kCGImageAlphaNone, .dpi=dpi, .orientation=1
+        };
+        NSString *mode=options[@"ColorSyncMode"];
+        if ([mode isKindOfClass:NSString.class])
+            strlcpy(header.colorSyncModeStr,mode.UTF8String,sizeof(header.colorSyncModeStr));
+        [encoded appendBytes:&header length:sizeof(header)];
+        [encoded appendData:pixels];
+        ok = YES;
+    } else if ([extension isEqual:@"pdf"]) {
         CGRect page = CGRectMake(0,0,width*72.0/dpi,height*72.0/dpi);
         CGDataConsumerRef sink = CGDataConsumerCreateWithCFData((__bridge CFMutableDataRef)encoded);
         CGContextRef pdf = CGPDFContextCreate(sink,&page,NULL);

@@ -28,4 +28,7 @@ sudo codesign --verify --strict "$stage/SamsungICDM.app"
 inode=$(sudo stat -f %i "$stage/SamsungICDM.app")
 sudo mv -n "$stage/SamsungICDM.app" "$dir/"
 [ "$(stat -f %i "$dest")" = "$inode" ] || exit 2
-build/virtual
+case "${1:-}" in
+    --gui) build/virtual --gui ;;
+    *) sh check-virtual.sh ;;
+esac
