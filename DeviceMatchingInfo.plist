@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>BonjourNetwork</key><dict>
+<key>_scanner._tcp.</key><array><dict>
+<key>ICABonjourTXTRecordKey</key><dict>
+<key>MFG</key><string>SamsungICDM Test</string>
+<key>MDL</key><string>Virtual M2070</string>
+</dict>
+<key>device events</key><array><string>scan</string></array>
+<key>device type</key><string>scanner</string>
+</dict></array></dict></dict></plist>
