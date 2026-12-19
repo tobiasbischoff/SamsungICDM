@@ -6,6 +6,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
+#include "m2070.h"
+#include <netdb.h>
 
 extern NSString *savePage(NSDictionary *,NSData *,int,int,int,int);
 typedef ScannerObjectInfo Device;
@@ -15,15 +17,40 @@ typedef struct {
     int dpi, pixel, left, top, w, h;
     CFDictionaryRef file;
     int unit, sheets;
+    char address[NI_MAXHOST];
+    unsigned port;
 } State;
-enum { width = 640, height = 800 };
+#ifdef PHYSICAL
+static bool physical=true;
+#else
+static bool physical=false;
+#endif
+enum { width=640,height=800 };
+static void clearSettings(State *s) {
+    if (s->file) CFRelease(s->file);
+    memset(s,0,offsetof(State,address));
+}
 
 static ICAError attach(CFDictionaryRef params, Device *d) {
     if (!params || !d) return kICADeviceInvalidParamErr;
     d->privateData = calloc(1, sizeof(State));
     if (!d->privateData) return kICADeviceMemoryAllocationErr;
+    if (physical) {
+        NSDictionary *values=(__bridge NSDictionary *)params;
+        NSString *host=values[@"ipAddress"] ?: values[@"ipAddress_v6"];
+        id port=values[@"ipPort"] ?: values[@"ipPort_v6"];
+        State *s=(State *)d->privateData;
+        if (![host isKindOfClass:NSString.class] || ![port respondsToSelector:@selector(intValue)] ||
+            [port intValue]<=0 || [port intValue]>65535 ||
+            ![host getCString:s->address maxLength:sizeof s->address encoding:NSUTF8StringEncoding]) {
+            free(s);
+            d->privateData=NULL;
+            return kICADeviceInvalidParamErr;
+        }
+        s->port=[port intValue];
+    }
     d->icaObjectInfo = (ICAObjectInfo){kICADevice,kICADeviceScanner};
-    strlcpy((char *)d->name,"Virtual M2070",sizeof d->name);
+    strlcpy((char *)d->name,physical ? "Samsung M2070 Series" : "Virtual M2070",sizeof d->name);
     return 0;
 }
 static ICAError detach(Device *d) {
@@ -37,7 +64,12 @@ static ICAError begin(const Device *d, ICD_ScannerOpenSessionPB *p) {
     State *s = (State *)d->privateData;
     if (!s) return kICADeviceNotOpenErr;
     if (s->active) return kICADeviceAlreadyOpenErr;
-    *s = (State){.active=true,.id=p->sessionID,.dpi=100,.pixel=1,.sheets=2};
+    clearSettings(s);
+    s->active=true;
+    s->id=p->sessionID;
+    s->dpi=100;
+    s->pixel=1;
+    s->sheets=2;
     return 0;
 }
 static bool valid(const Device *d, ICAScannerSessionID id) {
@@ -50,8 +82,7 @@ static bool valid(const Device *d, ICAScannerSessionID id) {
 static ICAError end(const Device *d, ICD_ScannerCloseSessionPB *p) {
     if (!valid(d,p->sessionID)) return kICAInvalidSessionErr;
     State *s = (State *)d->privateData;
-    if (s->file) CFRelease(s->file);
-    *s = (State){0};
+    clearSettings(s);
     return 0;
 }
 static ICAError child(const Device *d, UInt32 i, Device *out) {
@@ -96,11 +127,11 @@ static ICAError getParams(const Device *d, ICD_ScannerGetParametersPB *p) {
         @"ICAP_XNATIVERESOLUTION":fixed(@300), @"ICAP_YNATIVERESOLUTION":fixed(@300),
         @"ICAP_PIXELTYPE":choice(@[@1,@2],@(s->pixel)), @"ICAP_BITDEPTH":choice(@[@8],@8),
         @"ICAP_XSCALING":fixed(@1), @"ICAP_YSCALING":fixed(@1),
-        @"ICAP_UNITS":choice(@[@0],@0), @"ICAP_PHYSICALWIDTH":fixed(feeder ? @8.5 : @6.4),
-        @"ICAP_PHYSICALHEIGHT":fixed(feeder ? @11.7 : @8), @"ICAP_PLANARCHUNKY":fixed(@0)} mutableCopy];
+        @"ICAP_UNITS":choice(@[@0],@0), @"ICAP_PHYSICALWIDTH":fixed((physical || feeder) ? @8.5 : @6.4),
+        @"ICAP_PHYSICALHEIGHT":fixed((physical || feeder) ? @11.7 : @8), @"ICAP_PLANARCHUNKY":fixed(@0)} mutableCopy];
     if (feeder) {
         settings[@"CAP_AUTOFEED"] = fixed(@1);
-        settings[@"CAP_FEEDERLOADED"] = fixed(@(s->sheets>0));
+        if (!physical) settings[@"CAP_FEEDERLOADED"] = fixed(@(s->sheets>0));
         settings[@"ICAP_SUPPORTEDSIZES"] = choice(@[@1,@3],@1);
     }
     out[@"device"] = settings;
@@ -137,8 +168,11 @@ static ICAError setParams(const Device *d, ICD_ScannerSetParametersPB *p) {
         if (!unit) return kICADeviceInvalidParamErr;
         if (s->unit!=unit.intValue) {
             if (s->file) CFRelease(s->file);
-            *s = (State){.active=true,.id=s->id,.dpi=100,.pixel=1,
-                         .sheets=s->sheets,.unit=unit.intValue};
+            s->file=NULL;
+            s->unit=unit.intValue;
+            s->left=s->top=s->w=s->h=0;
+            s->dpi=100;
+            s->pixel=1;
         }
         return 0;
     }
@@ -148,8 +182,8 @@ static ICAError setParams(const Device *d, ICD_ScannerSetParametersPB *p) {
     NSNumber *pixel = selection(dev[@"ICAP_PIXELTYPE"] ?: @(s->pixel),@[@1,@2]);
     if (!dpi || !pixel || (y && ![dpi isEqual:selection(y,rates)]) ||
         !selection(dev[@"ICAP_BITDEPTH"] ?: @8,@[@8])) return kICADeviceInvalidParamErr;
-    int fullWidth=(s->unit==3 ? 850 : width)*dpi.intValue/100;
-    int fullHeight=(s->unit==3 ? 1170 : height)*dpi.intValue/100;
+    int fullWidth=(physical || s->unit==3 ? 850 : width)*dpi.intValue/100;
+    int fullHeight=(physical || s->unit==3 ? 1170 : height)*dpi.intValue/100;
     int bounds[] = {0,0,fullWidth,fullHeight};
     NSArray *keys = @[@"offsetX",@"offsetY",@"width",@"height"];
     for (int i=0;i<4;i++) {
@@ -236,9 +270,11 @@ static ICAError renderPage(const Device *d, State s, bool last) {
     }
     return 0;
 }
+#include "hardware.inc"
 static ICAError start(const Device *d, ICD_ScannerStartPB *p) {
     if (!valid(d,p->sessionID)) return kICAInvalidSessionErr;
     State *s = (State *)d->privateData;
+    if (physical) return scanHardware(d,s);
     if (s->unit!=3) return renderPage(d,*s,true);
     if (!s->sheets) {
         NSMutableDictionary *event = [NSMutableDictionary dictionary];
@@ -466,6 +502,6 @@ int main(int argc, const char **argv) {
         .f_ICD_ScannerSetParameters=setParams,
         .f_ICD_ScannerStart=start
     };
-    if (argc==3 && !strcmp(argv[1],"--test")) @autoreleasepool { return test(argv[2]); }
+    if (argc==3 && !strcmp(argv[1],"--test")) @autoreleasepool { physical=false; return test(argv[2]); }
     return ICD_ScannerMain(argc,argv);
 }

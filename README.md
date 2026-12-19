@@ -1,11 +1,79 @@
 # SamsungICDM
 
-Experimentelles arm64-Gerätemodul für den Samsung M2070FW über Ethernet.
-**Nur virtuelles Testgerät.** Der Treiber erzeugt Testmuster. Er liest noch
-keine Daten vom physischen Scanner.
-Ziel ist die Nutzung in PDFScanner über Image Capture ohne eigenen Hintergrunddienst.
+Nativer arm64-Treiber für den Samsung Xpress SL-M2070FW über Ethernet.
+Der physische Treiber heißt **M2070Network.app**. Die separate SamsungICDM.app
+liefert ausschließlich Testmuster. Beide verwenden Apples ICADevices.framework.
+Im Betrieb sind keine Hilfsprogramme, Startobjekte oder SANE-Dienste nötig.
 
-## Lokale Tests
+## Treiber bauen und installieren
+
+1. Im Repository `make pkg` ausführen. Der Build benötigt die Apple Command
+   Line Tools. Er installiert nichts.
+2. Für den lokalen Test **build/M2070Network.pkg** mit dem macOS-Installer
+   installieren. Das Paket ist unsigniert, das enthaltene Bundle ad hoc
+   signiert. Keine Notarisierung. SIP und Gatekeeper unverändert lassen.
+3. Alle Scanprogramme schließen und bei unveränderter Gerätezuordnung
+   ab- und wieder anmelden. Der Intel-Treiber darf am bisherigen Ort bleiben.
+4. Optional `make build/client && build/client` ausführen. Ohne Argumente
+   zeigt der Diagnoseclient nur den Modulpfad. Erwartet wird
+   `/Library/Image Capture/Devices/M2070Network.app`. Bei Zuordnung zu
+   Samsung Scanner.app öffnet er keine Sitzung.
+5. In „Digitale Bilder“ oder PDFScanner den Samsung M2070 auswählen.
+
+`sh uninstall.sh` prüft den Paketbeleg. `sh uninstall.sh --remove` entfernt
+das zugehörige M2070Network-Bundle und den Beleg nach Prüfung des Pfads und
+der Bundle-ID. Die Installation per Installer und die vollständige Entfernung
+einer Paketinstallation wurden noch nicht am System ausgeführt.
+
+## Physischer Test am M2070FW, macOS 27.3, 19.12.2026
+
+Das lokal auf fünf Minuten bereitgestellte Bundle war bytegleich mit dem
+geprüften Paketinhalt. Der Intel-Treiber blieb unverändert. Anfangs meldete
+ImageCaptureCore dessen Pfad. Nach Neustart der benutzereigenen
+Geräteerkennung icdd meldete es M2070Network.app. Nur das native Modul
+wurde vom Diagnoseclient geöffnet. Ein erster Auftrag meldete null Zeilen.
+Danach bestanden diese Einzelaufrufe mit jeweils neuer Sitzung.
+
+| Aufruf | Gemessen am realen Flachbett |
+| --- | --- |
+| `build/client --gray` | Graustufen, 100 dpi, 850 × 1170 Pixel |
+| `build/client --rgb` | RGB, 100 dpi, 850 × 1170 Pixel |
+| `build/client --cancel` | Abbruch nach 64 Zeilen, Fehler −9924 |
+| `build/client --overview` | Vorschau nach dem Abbruch, 1170 Zeilen |
+| `build/client --gray200` | 200 dpi, Ausschnitt 400 × 600 Pixel |
+| `build/client --rgb300` | 300 dpi, Ausschnitt 600 × 900 Pixel |
+| `build/client --file` | TIFF mit 850 × 1170 Pixeln gelesen, Testordner entfernt |
+
+Die Optionen starten **echte Scans**. Der Client prüft Geometrie, Zeilenfolge
+und Sitzungsende. Er behält keine Bilder. Beim 100-dpi-Farbscan meldete
+der Client um 14:47:31,240 den Abschluss und ICADevices um 14:47:31,242
+das Prozessende. Auch nach Abbruch war der Prozess beim ersten Aufruf
+von pgrep nach dem Clientende verschwunden.
+
+Die Netzwerkadresse und den Port liefert Bonjour über ICA. Der Treiber prüft
+bei jedem Auftrag Modell und Abmessungen, reserviert den Scanner nur für
+den Auftrag und schließt anschließend den Socket. Graustufen werden roh
+übertragen. Farbige JPEG-Streifen dekodiert Core Graphics im Speicher.
+Wegen Zeitüberschreitungen mit kleinen Gerätefenstern liest der Treiber
+die volle Fläche und schneidet die angeforderte Region im Speicher zu.
+Ein Ausschnitt verkürzt deshalb die mechanische Scanzeit nicht.
+
+`sh probe.sh info` prüft die Modellkennung per Bonjour und TCP.
+`sh probe.sh adf` meldete am Gerät „Einzug leer“. Mit eingelegtem Papier
+startet dieser Aufruf einen echten Einzug. Das Testprogramm zählt nur Zeilen.
+`make test` prüft u. a. zwei simulierte ADF-Seiten über ein lokales Socketpaar,
+ungültige Längen, Zeitüberschreitung und Verbindungsabbruch. Die Tests
+bestanden auch mit AddressSanitizer und UndefinedBehaviorSanitizer.
+
+Noch ausstehend sind ein echter mehrseitiger Einzug, mechanische Fehler,
+das Aus- und Einschalten während eines Auftrags, die visuelle Kontrolle
+der Bildqualität und die Abnahme in PDFScanner und „Digitale Bilder“.
+Der ImageCaptureCore-Client prüft die macOS-Schnittstelle direkt. Die beiden
+Anwendungen wurden nicht automatisiert. Bei einem unterbrochenen Versuch
+blieb das Gerät vorübergehend belegt. Bei einem Fehler erst die Rückkehr
+des Schlittens abwarten, dann einen neuen Auftrag starten.
+
+## Lokale Tests und virtuelles Modul
 
 - `make test` erzeugt ein ad hoc signiertes Bundle, prüft die Signatur und ruft die
   TCP/IP- und Sitzungs-Callbacks mit Testdaten im Prozess auf. Die Graustufenvorlage
@@ -25,7 +93,7 @@ Scanende, ungültige Einstellungen, Sitzungswechsel, simulierte Abbruchantwort
 und Übertragungsfehler. Lokale Dateitests erzeugen TIFF, PNG, JPEG und PDF und prüfen Namenskollisionen.
 Die Implementierung orientiert sich am [Apple-Beispiel VirtualScanner](https://github.com/fruitsamples/VirtualScanner).
 Die reale Bonjour-Suche außerhalb der Sandbox bestätigte am 19.12.2026
-MFG=Samsung, MDL=M2070 Series und Port 9400. Das Scanprotokoll ist noch offen.
+MFG=Samsung, MDL=M2070 Series und Port 9400. Der physische Test bestätigte die Scanübertragung auf diesem Port.
 
 Im Systemordner erkannte macOS die lokale Testanzeige und meldete
 `/Library/Image Capture/Devices/SamsungICDM.app`. Bei drei Durchläufen
@@ -89,15 +157,6 @@ lokale Entwicklung gedacht. Für eine Installation über Installer prüft
 `sh uninstall-test.sh` den Beleg. Mit `--remove` entfernt es das zugeordnete
 Testbundle und den Beleg. Paketbau und Prüfung ohne vorhandenen Beleg sind
 getestet, Installation und Deinstallation stehen aus.
-
-## Offene Abnahme
-
-Computer Use erlaubte keinen Zugriff auf „Digitale Bilder“ oder PDFScanner.
-Der Testclient kann deren Abnahme nicht ersetzen. Gemäß AGENTS.md erst nach
-dem virtuellen Anwendungstest das reale Protokoll und Matching integrieren,
-Offline-Gerät, Zeitüberschreitungen, ADF, Abbruch und Wiederverbindung am
-M2070FW überprüfen. Kein produktives Paket freigeben, bevor diese Tests
-und der reale Scan in PDFScanner bestanden sind.
 
 ## Vorprüfung von xerox_mfp
 
